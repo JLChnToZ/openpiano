@@ -533,6 +533,11 @@ export async function loadVrmAvatar(
   root.position.copy(baseRootPos)
   root.updateMatrixWorld(true)
 
+  // Re-initialize spring bones in the scaled, facing-piano, seated pose instead of
+  // keeping stale T-pose tail positions from the unscaled origin (0, 0, 0).
+  vrm.springBoneManager?.setInitState()
+  vrm.springBoneManager?.reset()
+
   const upperArmLen = upperArmLenM * fitScale
   const forearmLen = forearmLenM * fitScale
 
@@ -712,6 +717,9 @@ export async function loadVrmAvatar(
 
   const name =
     displayName || (source instanceof File ? source.name : 'VRM Avatar')
+  let needsSpringReset = true
+  let prevBodyMode: AvatarBodyMode | undefined
+  let prevHideHead: boolean | undefined
 
   return {
     scene: root,
@@ -770,10 +778,21 @@ export async function loadVrmAvatar(
 
       // Update constraints, expressions, and spring bones directly (do NOT call vrm.humanoid.update(),
       // which would overwrite raw bones from the detached normalized rig).
-      const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.05, dt)) : 0
       vrm.expressionManager?.update()
       vrm.nodeConstraintManager?.update()
-      vrm.springBoneManager?.update(safeDt)
+
+      const visibilityChanged =
+        prevBodyMode !== bodyMode || prevHideHead !== hideHead
+      const jumped = !Number.isFinite(dt) || dt < 0 || dt >= 0.2
+      if (needsSpringReset || visibilityChanged || jumped) {
+        root.updateMatrixWorld(true)
+        vrm.springBoneManager?.reset()
+        needsSpringReset = false
+        prevBodyMode = bodyMode
+        prevHideHead = hideHead
+      } else if (dt > 0) {
+        vrm.springBoneManager?.update(Math.min(0.05, dt))
+      }
       return hideHead
     },
     dispose() {
