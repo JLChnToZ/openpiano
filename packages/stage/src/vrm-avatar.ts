@@ -98,18 +98,46 @@ export function computeContactOffset(
     out.z += (targetTips[i].z - actualTips[i].z) * w
     weight += w
   }
-  if (weight === 0) {
-    for (let i = 0; i < targetTips.length && i < actualTips.length; i++) {
-      out.x += targetTips[i].x - actualTips[i].x
-      out.y += targetTips[i].y - actualTips[i].y
-      out.z += targetTips[i].z - actualTips[i].z
-      weight += 1
-    }
-  }
   if (weight > 0) out.divideScalar(weight)
   const len = out.length()
   if (len > maxOffsetMm && len > 1e-6) out.multiplyScalar(maxOffsetMm / len)
   return out
+}
+
+function smooth01(x: number): number {
+  const t = Math.max(0, Math.min(1, x))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Smoothly nudge withdrawn/resting wrists down onto/beside the thighs and keep elbows
+ * relaxed beside the ribs instead of hovering near the keys or shooting behind the back.
+ * Normal playing poses are left untouched.
+ */
+export function adjustRestWristAndElbow(
+  wrist: Vector3,
+  elbow: Vector3,
+  side: -1 | 1,
+  lapY = -135,
+): void {
+  const pullBack = smooth01((wrist.z - 220) / 135)
+  const drop = smooth01((10 - wrist.y) / 96)
+  const w = Math.max(pullBack, drop)
+  if (w <= 0) return
+
+  const targetX = side * 165
+  const targetY = Math.min(wrist.y, lapY)
+  const targetZ = Math.min(wrist.z, 255)
+  wrist.x += (targetX - wrist.x) * w
+  wrist.y += (targetY - wrist.y) * w
+  wrist.z += (targetZ - wrist.z) * w
+
+  const elbowTargetX = side * Math.max(Math.abs(elbow.x), 240)
+  const elbowTargetY = Math.min(elbow.y, lapY + 120)
+  const elbowTargetZ = Math.min(elbow.z, 380)
+  elbow.x += (elbowTargetX - elbow.x) * w
+  elbow.y += (elbowTargetY - elbow.y) * w
+  elbow.z += (elbowTargetZ - elbow.z) * w
 }
 
 /**
@@ -602,7 +630,12 @@ export async function loadVrmAvatar(
   const upperDirVec = V()
   const lowerDirVec = V()
 
-  function solveArmAndFingers(side: -1 | 1, hand: HandPose, wristTarget: Vector3) {
+  function solveArmAndFingers(
+    side: -1 | 1,
+    hand: HandPose,
+    wristTarget: Vector3,
+    elbowHint: Vector3,
+  ) {
     const upperName: VRMHumanBoneName = side === -1 ? 'leftUpperArm' : 'rightUpperArm'
     const lowerName: VRMHumanBoneName = side === -1 ? 'leftLowerArm' : 'rightLowerArm'
     const upper = side === -1 ? lUpper : rUpper
@@ -611,9 +644,7 @@ export async function loadVrmAvatar(
     const fallback = side === -1 ? leftFallbackVec : rightFallbackVec
 
     upper.getWorldPosition(sPos)
-    unmirrorPoint(poleHint, hand.elbow, side)
-
-    solveTwoBoneIK(sPos, wristTarget, poleHint, upperArmLen, forearmLen, elbowSolved)
+    solveTwoBoneIK(sPos, wristTarget, elbowHint, upperArmLen, forearmLen, elbowSolved)
 
     // Precompute hand orientation frame so the forearm's twist matches the back of the hand.
     unmirrorQuaternion(handQuatStage, hand.rot, side)
@@ -681,19 +712,21 @@ export async function loadVrmAvatar(
     }
   }
 
-  function updateArm(side: -1 | 1, hand: HandPose, offset: AvatarOffset) {
+  function updateArm(side: -1 | 1, hand: HandPose, offset: AvatarOffset, lapY: number) {
     unmirrorPoint(wTarget, hand.origin, side)
+    unmirrorPoint(poleHint, hand.elbow, side)
+    adjustRestWristAndElbow(wTarget, poleHint, side, lapY)
     wTarget.y += offset.y
     wTarget.z += offset.z
 
-    // Pass 1: solve arm & fingers to the raw performer wrist pose.
-    solveArmAndFingers(side, hand, wTarget)
+    // Pass 1: solve arm & fingers to the performer wrist pose.
+    solveArmAndFingers(side, hand, wTarget, poleHint)
 
-    // Pass 2: shift wrist target by the actual fingertip-to-key contact error so pressed fingers touch.
+    // Pass 2: shift wrist target only when fingers are actually touching keys.
     computeContactOffset(targetTips, actualTips, touching, contactErr, 90)
     if (contactErr.lengthSq() > 0.25) {
       wTarget.add(contactErr)
-      solveArmAndFingers(side, hand, wTarget)
+      solveArmAndFingers(side, hand, wTarget, poleHint)
     }
   }
 
@@ -773,8 +806,17 @@ export async function loadVrmAvatar(
         if (neck) neck.scale.setScalar(0.0001)
       }
 
-      updateArm(-1, player.left, offset)
-      updateArm(1, player.right, offset)
+      // Estimate seated lap height from the avatar's actual upper-leg world position (fallback -135 mm).
+      let lapY = -135
+      if (leftUpperLeg && rightUpperLeg) {
+        lapY =
+          0.5 *
+            (worldPos(leftUpperLeg, jA).y + worldPos(rightUpperLeg, jB).y) +
+          55
+      }
+
+      updateArm(-1, player.left, offset, lapY)
+      updateArm(1, player.right, offset, lapY)
 
       // Update constraints, expressions, and spring bones directly (do NOT call vrm.humanoid.update(),
       // which would overwrite raw bones from the detached normalized rig).
