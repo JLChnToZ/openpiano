@@ -4,7 +4,7 @@ import type { View } from '@openpiano/motion'
 import { pieceUrl } from '@openpiano/score'
 import type { MidiScore, Piece, PlayedNote } from '@openpiano/score'
 import { createStage, detectMobileTier } from '@openpiano/stage'
-import type { Stage } from '@openpiano/stage'
+import type { AvatarBodyMode, AvatarOffset, Stage } from '@openpiano/stage'
 import type { Chrome } from '../ui/chrome'
 import type { Timeline } from '../ui/transport'
 import type { WorkerResponse } from '../workers/read.worker'
@@ -57,6 +57,9 @@ export class PlayerController {
   private lastVolume = 0.85
   private angleErrorShown = false
   private stageFailed = false
+  private avatarLoadSeq = 0
+  private avatarBodyMode: AvatarBodyMode = 'auto'
+  private avatarOffset: AvatarOffset = { y: 0, z: 0 }
   private resolutionScale = 1
   private lastTickAt = 0
   private slowFrames = 0
@@ -132,6 +135,12 @@ export class PlayerController {
   get handsShown(): boolean {
     return this.handsVisible
   }
+  get avatarName(): string | undefined {
+    return this.stageInstance?.avatarName
+  }
+  get avatarOffsetValue(): AvatarOffset {
+    return { ...this.avatarOffset }
+  }
 
   setRendering(active: boolean) {
     this.isRendering = active
@@ -168,6 +177,59 @@ export class PlayerController {
     this.handsVisible = shown
     this.stageInstance?.showHands(shown)
     this.chrome.setHands(shown)
+    this.draw()
+  }
+
+  async loadAvatar(file: File) {
+    if (this.isRendering || this.stageFailed) return
+    const seq = ++this.avatarLoadSeq
+    this.chrome.setStatus('Loading avatar')
+    try {
+      const stage = await this.stageReady
+      if (seq !== this.avatarLoadSeq) return
+      const result = await stage.loadAvatar(file, file.name)
+      if (seq !== this.avatarLoadSeq) return
+      stage.setAvatarBodyMode(this.avatarBodyMode)
+      stage.setAvatarOffset(this.avatarOffset)
+      this.chrome.setAvatar(result.name)
+      this.chrome.setAvatarBodyMode(this.avatarBodyMode)
+      this.chrome.setAvatarOffset(this.avatarOffset)
+      this.chrome.setStatus()
+      this.draw()
+    } catch (err) {
+      if (seq !== this.avatarLoadSeq) return
+      this.chrome.setStatus()
+      this.chrome.notify(
+        err instanceof Error ? err.message : 'Could not load this VRM avatar.',
+        7000,
+      )
+    }
+  }
+
+  setAvatarBodyMode(mode: AvatarBodyMode) {
+    if (this.isRendering) return
+    this.avatarBodyMode = mode
+    this.stageInstance?.setAvatarBodyMode(mode)
+    this.chrome.setAvatarBodyMode(mode)
+    this.draw()
+  }
+
+  setAvatarOffset(offset: Partial<AvatarOffset>) {
+    if (this.isRendering) return
+    this.avatarOffset = {
+      y: Math.max(-60, Math.min(60, offset.y ?? this.avatarOffset.y)),
+      z: Math.max(-60, Math.min(60, offset.z ?? this.avatarOffset.z)),
+    }
+    this.stageInstance?.setAvatarOffset(this.avatarOffset)
+    this.chrome.setAvatarOffset(this.avatarOffset)
+    this.draw()
+  }
+
+  clearAvatar() {
+    if (this.isRendering) return
+    this.avatarLoadSeq++
+    this.stageInstance?.clearAvatar()
+    this.chrome.setAvatar(undefined)
     this.draw()
   }
 

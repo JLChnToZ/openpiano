@@ -1,7 +1,10 @@
 import {
+  AmbientLight,
   DepthTexture,
+  DirectionalLight,
   DoubleSide,
   HalfFloatType,
+  HemisphereLight,
   LessEqualCompare,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -35,6 +38,8 @@ import { pianoVertex, pianoId, pianoFragment } from './materials'
 import { makeFigure } from './figure'
 import { createLens } from './lens'
 import type { Optics } from './lens'
+import { loadVrmAvatar } from './vrm-avatar'
+import type { AvatarBodyMode, AvatarOffset, VrmAvatar } from './vrm-avatar'
 import rigs from './data/lights.json'
 
 const V = (x = 0, y = 0, z = 0) => new Vector3(x, y, z)
@@ -90,6 +95,14 @@ export interface Stage {
   frame(t: number, view: View, shutter?: number): void
   /** Show or hide the performer. The keys and the action move in the two cases. */
   showHands(visible: boolean): void
+  /** Load a VRM avatar to replace the built-in procedural pianist. */
+  loadAvatar(source: ArrayBuffer | Blob | File, name?: string): Promise<{ name: string }>
+  /** Remove the active VRM avatar and restore the built-in procedural hands. */
+  clearAvatar(): void
+  setAvatarBodyMode(mode: AvatarBodyMode): void
+  setAvatarOffset(offset: AvatarOffset): void
+  readonly hasAvatar: boolean
+  readonly avatarName: string | undefined
   size(w: number, h: number): void
   /** Resolves once all camera angles have loaded (triggers full preload when accessed). */
   readonly ready: Promise<void>
@@ -188,10 +201,42 @@ export async function createStage(
     fragmentShader: pianoId,
     side: DoubleSide,
   })
+  // Emit depth and full opacity in the RG blocker target so VRM avatars cast soft key shadows.
+  const vrmBlockerMat = new ShaderMaterial({
+    vertexShader: /* glsl */ `
+      #include <common>
+      #include <skinning_pars_vertex>
+      void main() {
+        #include <beginnormal_vertex>
+        #include <skinbase_vertex>
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      void main() {
+        gl_FragColor = vec4(gl_FragCoord.z, 1.0, 0.0, 1.0);
+      }
+    `,
+    side: DoubleSide,
+  })
+  // Three.js lights only used by VRM MToon/Standard materials (piano & procedural figure use custom GLSL).
+  const vrmKeyLight = new DirectionalLight(0xfff1dc, 1.8)
+  const vrmFillLight = new HemisphereLight(0xdce4f0, 0x4a3829, 0.9)
+  const vrmAmbient = new AmbientLight(0xffffff, 0.25)
+  vrmKeyLight.visible = false
+  vrmFillLight.visible = false
+  vrmAmbient.visible = false
   const instrument = new Mesh(pianoGeo, pianoMat)
   const figure = makeFigure(handGeo, u, mobile)
   const scene = new Scene()
-  scene.add(instrument, figure.scene)
+  scene.add(instrument, figure.scene, vrmKeyLight, vrmKeyLight.target, vrmFillLight, vrmAmbient)
+  let vrmAvatar: VrmAvatar | undefined
+  let avatarSeq = 0
+  let avatarBodyMode: AvatarBodyMode = 'auto'
+  const avatarOffset: AvatarOffset = { y: 0, z: 0 }
+  let lastScoreTime: number | undefined
   let actual: Angle | undefined
   const restMotion = new Float32Array(176)
   let action: Action
@@ -269,6 +314,8 @@ export async function createStage(
     setupAim.set(aim[0], aim[1], aim[2])
     u.uKeyLight.value.copy(setupLight)
     u.uKeyAxis.value.copy(setupLight).sub(setupAim).normalize()
+    vrmKeyLight.position.copy(setupLight)
+    vrmKeyLight.target.position.copy(setupAim)
     shadowCam.position.copy(setupLight)
     // Centre the frustum on the keyboard as seen from the lamp. The keys
     // nearest to it occupy a much larger angle than the ones at the far end.
@@ -285,6 +332,7 @@ export async function createStage(
     u.uLit.value = maps.lit
     u.uEmpty.value = maps.empty
     figure.scene.visible = false
+    if (vrmAvatar) vrmAvatar.scene.visible = false
     instrument.visible = true
     instrument.material = restMat
     u.uTravel.value = restMotion
@@ -292,7 +340,7 @@ export async function createStage(
     renderer.setClearColor(0, 0)
     renderer.render(scene, camera)
     instrument.material = pianoMat
-    figure.scene.visible = hands
+    syncPerformerVisibility()
     actual = angle
   }
   // Sample one exposure in score time. Slow gestures need only one sample.
@@ -359,6 +407,14 @@ export async function createStage(
   let focus = 900
   let scale = 1
   let hands = true
+  function syncPerformerVisibility() {
+    const useVrm = !!vrmAvatar
+    figure.scene.visible = hands && !useVrm
+    if (vrmAvatar) vrmAvatar.scene.visible = hands
+    vrmKeyLight.visible = useVrm
+    vrmFillLight.visible = useVrm
+    vrmAmbient.visible = useVrm
+  }
   const lastSnapshot = createPoseSnapshot()
   let hasSnapshot = false
   let blend: { from: PoseSnapshot; start: number; duration: number } | undefined
@@ -378,7 +434,32 @@ export async function createStage(
       player.captureInto(lastSnapshot)
       hasSnapshot = true
     }
-    figure.update(player, t)
+    if (vrmAvatar) {
+      const rawDt = lastScoreTime !== undefined ? t - lastScoreTime : 0
+      const dt = rawDt > 0 && rawDt < 0.2 ? rawDt : 0
+      const hideHead = vrmAvatar.update(
+        player,
+        t,
+        dt,
+        camera.position,
+        actual ?? 'treble',
+        avatarBodyMode,
+        avatarOffset,
+      )
+      const fp = vrmAvatar.vrm.firstPerson
+      if (fp) {
+        if (hideHead) {
+          camera.layers.enable(fp.firstPersonOnlyLayer)
+          camera.layers.disable(fp.thirdPersonOnlyLayer)
+        } else {
+          camera.layers.disable(fp.firstPersonOnlyLayer)
+          camera.layers.enable(fp.thirdPersonOnlyLayer)
+        }
+      }
+    } else {
+      figure.update(player, t)
+    }
+    lastScoreTime = t
     for (let i = 0; i < 2; i++) {
       const hand = i === 0 ? player.left : player.right
       const side = i === 0 ? -1 : 1
@@ -398,8 +479,10 @@ export async function createStage(
     u.uShadowPass.value = true
     u.uBlockers.value = null
     u.uShadow.value = null
+    if (vrmAvatar) scene.overrideMaterial = vrmBlockerMat
     renderer.setRenderTarget(shadow)
     renderer.render(scene, shadowCam)
+    if (vrmAvatar) scene.overrideMaterial = null
     u.uShadowPass.value = false
     u.uBlockers.value = shadow.texture
     u.uShadow.value = shadow.depthTexture
@@ -474,7 +557,51 @@ export async function createStage(
     showHands(visible) {
       hands = visible
       u.uHands.value = visible
-      figure.scene.visible = visible
+      syncPerformerVisibility()
+    },
+    async loadAvatar(source, name) {
+      const seq = ++avatarSeq
+      const next = await loadVrmAvatar(source, name)
+      if (disposed || seq !== avatarSeq) {
+        next.dispose()
+        return { name: next.name }
+      }
+      if (vrmAvatar) {
+        scene.remove(vrmAvatar.scene)
+        vrmAvatar.dispose()
+      }
+      vrmAvatar = next
+      scene.add(next.scene)
+      lastScoreTime = undefined
+      syncPerformerVisibility()
+      return { name: next.name }
+    },
+    clearAvatar() {
+      avatarSeq++
+      if (!vrmAvatar) return
+      const fp = vrmAvatar.vrm.firstPerson
+      if (fp) {
+        camera.layers.disable(fp.firstPersonOnlyLayer)
+        camera.layers.enable(fp.thirdPersonOnlyLayer)
+      }
+      scene.remove(vrmAvatar.scene)
+      vrmAvatar.dispose()
+      vrmAvatar = undefined
+      lastScoreTime = undefined
+      syncPerformerVisibility()
+    },
+    setAvatarBodyMode(mode) {
+      avatarBodyMode = mode
+    },
+    setAvatarOffset(offset) {
+      avatarOffset.y = offset.y
+      avatarOffset.z = offset.z
+    },
+    get hasAvatar() {
+      return !!vrmAvatar
+    },
+    get avatarName() {
+      return vrmAvatar?.name
     },
     frame(t, view, shutter = 0) {
       const cut = director.at(t, view)
@@ -494,6 +621,12 @@ export async function createStage(
     },
     dispose() {
       disposed = true
+      avatarSeq++
+      if (vrmAvatar) {
+        scene.remove(vrmAvatar.scene)
+        vrmAvatar.dispose()
+        vrmAvatar = undefined
+      }
       for (const tex of plates.values()) {
         tex.lit.dispose()
         tex.empty.dispose()
@@ -508,6 +641,7 @@ export async function createStage(
       lens.dispose()
       noise.dispose()
       restMat.dispose()
+      vrmBlockerMat.dispose()
       renderer.dispose()
     },
   }

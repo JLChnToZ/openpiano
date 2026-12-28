@@ -116,9 +116,16 @@ export function bindFileDrop({ player, chrome, detailsDialog, movieDialog }: Fil
     if (chrome.isAgentMode || player.rendering) return
     const files = event.dataTransfer?.files
     if (!files?.length) return
-    if (files.length !== 1) return chrome.notify('Drop one MIDI file at a time.')
+    if (files.length !== 1) return chrome.notify('Drop one file at a time.')
+    const file = files[0]
+    if (/\.vrm$/i.test(file.name)) {
+      detailsDialog.close()
+      movieDialog.close()
+      void player.loadAvatar(file)
+      return
+    }
     detailsDialog.close()
     movieDialog.close()
-    void player.load(files[0])
+    void player.load(file)
   })
 }

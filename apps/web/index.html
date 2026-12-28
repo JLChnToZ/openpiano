@@ -540,6 +540,83 @@
               <button id="hands" aria-label="Hands" aria-pressed="true">
                 <i data-lucide="hand"></i>
               </button>
+              <div class="select">
+                <button
+                  id="avatar"
+                  aria-label="Avatar"
+                  aria-controls="avatars"
+                  aria-expanded="false"
+                  aria-pressed="false"
+                  title="Avatar: Default hands"
+                >
+                  <i data-lucide="user"></i>
+                </button>
+                <div class="pop up" id="avatars" role="group" aria-labelledby="avatarTitle" hidden>
+                  <h3 id="avatarTitle">Avatar</h3>
+                  <div id="avatarOptions" class="avatar-options">
+                    <button type="button" id="avatarDefault" aria-pressed="true">
+                      Default hands
+                    </button>
+                    <button type="button" id="avatarCurrent" aria-pressed="false" hidden></button>
+                    <div class="avatar-actions">
+                      <button type="button" class="pill" id="avatarLoad">
+                        <i data-lucide="upload"></i>Load VRM…
+                      </button>
+                      <button type="button" class="pill" id="avatarRemove" hidden>Remove</button>
+                    </div>
+                    <div id="avatarSettings" class="avatar-settings" hidden>
+                      <div class="avatar-field">
+                        <span class="avatar-label">Body</span>
+                        <div class="segments avatar-body-modes" role="radiogroup" aria-label="Body visibility">
+                          <button type="button" role="radio" data-body-mode="auto" aria-checked="true">
+                            Auto
+                          </button>
+                          <button type="button" role="radio" data-body-mode="full" aria-checked="false">
+                            Full
+                          </button>
+                          <button type="button" role="radio" data-body-mode="arms" aria-checked="false">
+                            Arms
+                          </button>
+                        </div>
+                      </div>
+                      <div class="avatar-field">
+                        <div class="avatar-label-row">
+                          <label class="avatar-label" for="avatarOffsetY">Height</label>
+                          <span class="avatar-val" id="avatarOffsetYVal">0 mm</span>
+                        </div>
+                        <input
+                          type="range"
+                          id="avatarOffsetY"
+                          class="avatar-slider"
+                          min="-60"
+                          max="60"
+                          step="1"
+                          value="0"
+                        />
+                      </div>
+                      <div class="avatar-field">
+                        <div class="avatar-label-row">
+                          <label class="avatar-label" for="avatarOffsetZ">Depth</label>
+                          <span class="avatar-val" id="avatarOffsetZVal">0 mm</span>
+                        </div>
+                        <input
+                          type="range"
+                          id="avatarOffsetZ"
+                          class="avatar-slider"
+                          min="-60"
+                          max="60"
+                          step="1"
+                          value="0"
+                        />
+                      </div>
+                      <button type="button" class="pill avatar-reset" id="avatarOffsetReset">
+                        Reset alignment
+                      </button>
+                    </div>
+                  </div>
+                  <input type="file" accept=".vrm" id="vrmFile" hidden />
+                </div>
+              </div>
             </div>
             <span class="tool-sep" aria-hidden="true"></span>
             <div class="tool-group tool-view">

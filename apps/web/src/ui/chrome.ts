@@ -2,6 +2,7 @@ import { piecePath } from '@openpiano/score'
 import type { MidiScore, Piece } from '@openpiano/score'
 import type { View } from '@openpiano/motion'
 import { labels } from '@openpiano/motion'
+import type { AvatarBodyMode, AvatarOffset } from '@openpiano/stage'
 import { button, el, input, labelTime } from './dom'
 
 export interface Chrome {
@@ -25,6 +26,9 @@ export interface Chrome {
   setSpeed(speed: number): void
   setVolume(level: number): void
   setHands(shown: boolean): void
+  setAvatar(name?: string): void
+  setAvatarBodyMode(mode: AvatarBodyMode): void
+  setAvatarOffset(offset: AvatarOffset): void
   setFullscreen(enabled: boolean): void
   setCinemaFrame(wide: boolean): void
   showPieceName(title: string, composer?: string): void
@@ -72,6 +76,9 @@ export function createChrome(onResize: () => void, onCloseManualPanels?: () => v
     button('score').disabled = manualOff
     input('seek').disabled = manualOff
     button('speed').disabled = manualOff
+    button('avatar').disabled = manualOff
+    button('avatarLoad').disabled = manualOff
+    button('avatarRemove').disabled = manualOff
     play.disabled = loadingState || !hasScoreState
   }
 
@@ -273,6 +280,33 @@ export function createChrome(onResize: () => void, onCloseManualPanels?: () => v
     setHands(shown: boolean) {
       button('hands').title = (shown ? 'Hide the hands' : 'Show the hands') + ' (H)'
       button('hands').setAttribute('aria-pressed', String(shown))
+    },
+    setAvatar(name?: string) {
+      const has = !!name
+      const btn = button('avatar')
+      btn.setAttribute('aria-pressed', String(has))
+      btn.title = has ? 'Avatar: ' + name : 'Avatar: Default hands'
+      btn.setAttribute('aria-label', btn.title)
+      button('avatarDefault').setAttribute('aria-pressed', String(!has))
+      const current = button('avatarCurrent')
+      current.hidden = !has
+      current.textContent = name ?? ''
+      current.setAttribute('aria-pressed', String(has))
+      button('avatarRemove').hidden = !has
+      el('avatarSettings').hidden = !has
+    },
+    setAvatarBodyMode(mode: AvatarBodyMode) {
+      document.querySelectorAll<HTMLButtonElement>('[data-body-mode]').forEach((b) => {
+        b.setAttribute('aria-checked', String(b.dataset.bodyMode === mode))
+      })
+    },
+    setAvatarOffset(offset: AvatarOffset) {
+      const y = Math.round(offset.y)
+      const z = Math.round(offset.z)
+      input('avatarOffsetY').value = String(y)
+      input('avatarOffsetZ').value = String(z)
+      el('avatarOffsetYVal').textContent = `${y > 0 ? '+' : ''}${y} mm`
+      el('avatarOffsetZVal').textContent = `${z > 0 ? '+' : ''}${z} mm`
     },
     setFullscreen,
     setCinemaFrame,

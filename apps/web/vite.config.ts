@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => ({
           groups: [
             { name: 'three-core', test: /three\/build\/three\.core\.js/ },
             { name: 'three-renderer', test: /three\/build\/three\.module\.js/ },
+            { name: 'three-vrm', test: /@pixiv\/three-vrm|three\/examples\/jsm\/loaders\/GLTFLoader/ },
           ],
         },
       },
@@ -46,5 +47,14 @@ export default defineConfig(({ mode }) => ({
       ],
     },
   },
-  optimizeDeps: { noDiscovery: true, include: ['lucide', 'three', 'mediabunny'] },
+  optimizeDeps: {
+    noDiscovery: true,
+    include: [
+      'lucide',
+      'three',
+      'mediabunny',
+      '@pixiv/three-vrm',
+      'three/examples/jsm/loaders/GLTFLoader.js',
+    ],
+  },
 }))

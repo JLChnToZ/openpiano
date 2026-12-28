@@ -11,9 +11,13 @@
       "import": "./src/index.ts"
     }
   },
+  "scripts": {
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+  },
   "dependencies": {
     "@openpiano/motion": "workspace:*",
     "@openpiano/score": "workspace:*",
+    "@pixiv/three-vrm": "catalog:",
     "three": "catalog:"
   },
   "devDependencies": {

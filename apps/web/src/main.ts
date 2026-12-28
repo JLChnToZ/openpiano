@@ -13,6 +13,7 @@ import {
   SkipBack,
   SkipForward,
   Upload,
+  User,
   Video,
   Volume2,
   VolumeX,
@@ -25,6 +26,7 @@ import type { View } from '@openpiano/motion'
 import { findPieceFromLocation, firstPiece, piecePath, pieces } from '@openpiano/score'
 import type { Piece } from '@openpiano/score'
 import { imageUrl } from '@openpiano/stage'
+import type { AvatarBodyMode } from '@openpiano/stage'
 import { PlayerController } from './app/player'
 import { createChrome } from './ui/chrome'
 import { button, dialog, el, input } from './ui/dom'
@@ -45,11 +47,13 @@ let player: PlayerController
 const library = createLibrary(pieces, (piece) => void player.load(piece, true))
 const closeSpeeds = bindPopover('speed', 'speeds')
 const closeCameras = bindPopover('camera', 'cameras')
+const closeAvatars = bindPopover('avatar', 'avatars')
 const chrome = createChrome(
   () => player?.resize(),
   () => {
     library.close()
     closeSpeeds()
+    closeAvatars()
   },
 )
 const timeline = createTimeline()
@@ -169,6 +173,38 @@ document.addEventListener('fullscreenchange', () =>
 button('frame').onclick = () => chrome.setCinemaFrame(!chrome.isCinemaFrame)
 chrome.setCinemaFrame(false)
 button('hands').onclick = () => player.setHandsShown(!player.handsShown)
+button('avatarDefault').onclick = () => {
+  player.clearAvatar()
+  closeAvatars()
+}
+button('avatarCurrent').onclick = () => closeAvatars()
+{
+  const vrmInput = input('vrmFile')
+  button('avatarLoad').onclick = () => {
+    if (chrome.isAgentMode || player.rendering) return
+    vrmInput.click()
+  }
+  vrmInput.onchange = () => {
+    const file = vrmInput.files?.[0]
+    vrmInput.value = ''
+    if (file && !chrome.isAgentMode) {
+      closeAvatars()
+      void player.loadAvatar(file)
+    }
+  }
+}
+button('avatarRemove').onclick = () => {
+  player.clearAvatar()
+  closeAvatars()
+}
+document.querySelectorAll<HTMLButtonElement>('[data-body-mode]').forEach((btn) => {
+  btn.onclick = () => player.setAvatarBodyMode(btn.dataset.bodyMode as AvatarBodyMode)
+})
+input('avatarOffsetY').oninput = () =>
+  player.setAvatarOffset({ y: input('avatarOffsetY').valueAsNumber })
+input('avatarOffsetZ').oninput = () =>
+  player.setAvatarOffset({ z: input('avatarOffsetZ').valueAsNumber })
+button('avatarOffsetReset').onclick = () => player.setAvatarOffset({ y: 0, z: 0 })
 
 const movieDialog = bindExportDialog(player, chrome)
 bindFileDrop({ player, chrome, detailsDialog, movieDialog })
@@ -180,12 +216,14 @@ bindShortcuts({
     library.close()
     closeSpeeds()
     closeCameras()
+    closeAvatars()
   },
 })
 
 createIcons({
   icons: {
     Upload,
+    User,
     SkipBack,
     SkipForward,
     Play,

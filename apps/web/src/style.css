@@ -159,6 +159,7 @@ a:focus-visible {
 :root[data-focus='keyboard'] #previous:focus-visible,
 :root[data-focus='keyboard'] #next:focus-visible,
 :root[data-focus='keyboard'] #hands:focus-visible,
+:root[data-focus='keyboard'] #avatar:focus-visible,
 :root[data-focus='keyboard'] #mute:focus-visible,
 :root[data-focus='keyboard'] #full:focus-visible,
 :root[data-focus='keyboard'] dialog .close:focus-visible {
@@ -566,6 +567,7 @@ time {
 #previous,
 #next,
 #hands,
+#avatar,
 #mute,
 #full {
   border-radius: 999px;
@@ -990,6 +992,92 @@ dialog[open] {
 }
 #speeds {
   padding-bottom: 12px;
+}
+#avatars {
+  width: 248px;
+  padding-bottom: 12px;
+}
+#avatar[aria-pressed='true'] {
+  color: var(--amber);
+}
+.avatar-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.avatar-options > button {
+  justify-content: flex-start;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.avatar-options > button[aria-pressed='true'] {
+  color: var(--amber);
+  background: #e5c39312;
+  border-color: #e5c39340;
+}
+.avatar-options > button:hover {
+  background: #fff0d60d;
+  border-color: #e5c39380;
+  color: var(--paper);
+}
+.avatar-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+.avatar-actions .pill {
+  flex: 1;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.avatar-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+.avatar-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.avatar-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.avatar-label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.avatar-val {
+  font-size: 11px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.avatar-body-modes {
+  grid-template-columns: repeat(3, 1fr);
+}
+.avatar-slider {
+  width: 100%;
+  accent-color: var(--amber);
+}
+.avatar-reset {
+  justify-content: center;
+  min-height: 28px;
+  font-size: 11.5px;
 }
 #angles {
   display: grid;
