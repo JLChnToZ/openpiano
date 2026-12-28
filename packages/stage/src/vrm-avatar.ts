@@ -79,26 +79,33 @@ export function shouldHideHeadForCamera(
 
 /**
  * Compute a clamped wrist offset vector (in mm) that shifts actual fingertip positions
- * onto the target key contact points, prioritizing fingers currently touching keys.
+ * onto the target key contact points, weighted by finger contact strength (`0..1` or boolean).
  */
 export function computeContactOffset(
   targetTips: readonly Vector3[],
   actualTips: readonly Vector3[],
-  touching: readonly boolean[],
+  weights: readonly (boolean | number)[],
   out: Vector3,
   maxOffsetMm = 90,
 ): Vector3 {
   out.set(0, 0, 0)
   let weight = 0
+  let maxW = 0
   for (let i = 0; i < targetTips.length && i < actualTips.length; i++) {
-    const w = touching[i] ? 1 : 0
-    if (w === 0) continue
+    const raw = weights[i]
+    const w = typeof raw === 'number' ? Math.max(0, Math.min(1, raw)) : raw ? 1 : 0
+    if (w <= 0) continue
     out.x += (targetTips[i].x - actualTips[i].x) * w
     out.y += (targetTips[i].y - actualTips[i].y) * w
     out.z += (targetTips[i].z - actualTips[i].z) * w
     weight += w
+    if (w > maxW) maxW = w
   }
-  if (weight > 0) out.divideScalar(weight)
+  if (weight > 0) {
+    out.divideScalar(weight)
+    // Scale the whole offset by the strongest active contact weight so approach/release fades smoothly.
+    out.multiplyScalar(maxW)
+  }
   const len = out.length()
   if (len > maxOffsetMm && len > 1e-6) out.multiplyScalar(maxOffsetMm / len)
   return out
@@ -592,9 +599,10 @@ export async function loadVrmAvatar(
   const jB = V()
   const headPos = V()
   const contactErr = V()
+  const smoothedContact: Record<-1 | 1, Vector3> = { [-1]: V(), 1: V() }
   const targetTips = Array.from({ length: 5 }, () => V())
   const actualTips = Array.from({ length: 5 }, () => V())
-  const touching: boolean[] = [false, false, false, false, false]
+  const contactWeights: number[] = [0, 0, 0, 0, 0]
   const avgHandX = { value: 0 }
   const leftFallbackVec = V(1, 0, 0)
   const rightFallbackVec = V(-1, 0, 0)
@@ -688,7 +696,9 @@ export async function loadVrmAvatar(
       const chain = chains[f]
       const joints = hand.handJoints[f]
       unmirrorPoint(targetTips[f], joints[3], side)
-      touching[f] = !!hand.tips[f]?.touch
+      const tip = hand.tips[f]
+      // Smoothly ramp contact compensation as the finger approaches and leaves the key.
+      contactWeights[f] = tip?.touch ? 1 : smooth01(((tip?.pin ?? 0) - 0.55) / 0.45)
       for (let j = 0; j < 3; j++) {
         const boneName = chain[j]
         const bone = getBone(vrm!, boneName)
@@ -712,7 +722,14 @@ export async function loadVrmAvatar(
     }
   }
 
-  function updateArm(side: -1 | 1, hand: HandPose, offset: AvatarOffset, lapY: number) {
+  function updateArm(
+    side: -1 | 1,
+    hand: HandPose,
+    offset: AvatarOffset,
+    lapY: number,
+    dt: number,
+    snapContact: boolean,
+  ) {
     unmirrorPoint(wTarget, hand.origin, side)
     unmirrorPoint(poleHint, hand.elbow, side)
     adjustRestWristAndElbow(wTarget, poleHint, side, lapY)
@@ -722,10 +739,17 @@ export async function loadVrmAvatar(
     // Pass 1: solve arm & fingers to the performer wrist pose.
     solveArmAndFingers(side, hand, wTarget, poleHint)
 
-    // Pass 2: shift wrist target only when fingers are actually touching keys.
-    computeContactOffset(targetTips, actualTips, touching, contactErr, 90)
-    if (contactErr.lengthSq() > 0.25) {
-      wTarget.add(contactErr)
+    // Pass 2: smoothly blend wrist contact compensation as fingers approach/leave keys.
+    computeContactOffset(targetTips, actualTips, contactWeights, contactErr, 90)
+    const prevErr = smoothedContact[side]
+    if (snapContact || dt <= 0) {
+      prevErr.copy(contactErr)
+    } else {
+      const alpha = 1 - Math.exp(-Math.min(0.05, dt) * 18)
+      prevErr.lerp(contactErr, alpha)
+    }
+    if (prevErr.lengthSq() > 0.25) {
+      wTarget.add(prevErr)
       solveArmAndFingers(side, hand, wTarget, poleHint)
     }
   }
@@ -815,8 +839,10 @@ export async function loadVrmAvatar(
           55
       }
 
-      updateArm(-1, player.left, offset, lapY)
-      updateArm(1, player.right, offset, lapY)
+      const jumped = !Number.isFinite(dt) || dt < 0 || dt >= 0.2
+      const snapContact = needsSpringReset || jumped
+      updateArm(-1, player.left, offset, lapY, dt, snapContact)
+      updateArm(1, player.right, offset, lapY, dt, snapContact)
 
       // Update constraints, expressions, and spring bones directly (do NOT call vrm.humanoid.update(),
       // which would overwrite raw bones from the detached normalized rig).
@@ -825,7 +851,6 @@ export async function loadVrmAvatar(
 
       const visibilityChanged =
         prevBodyMode !== bodyMode || prevHideHead !== hideHead
-      const jumped = !Number.isFinite(dt) || dt < 0 || dt >= 0.2
       if (needsSpringReset || visibilityChanged || jumped) {
         root.updateMatrixWorld(true)
         vrm.springBoneManager?.reset()
