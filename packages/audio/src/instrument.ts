@@ -31,14 +31,6 @@ function roomImpulse(context: BaseAudioContext) {
   return buffer
 }
 
-// Preserve quiet attacks and limit only the peaks of dense chords.
-const curve = new Float32Array(4097)
-for (let i = 0; i < curve.length; i++) {
-  const x = (i / (curve.length - 1) - 0.5) * 8
-  const excess = Math.abs(x) - 0.65
-  curve[i] = excess <= 0 ? x : Math.sign(x) * (0.65 + 0.33 * Math.tanh(excess / 0.33))
-}
-
 export class Instrument {
   private readonly context: BaseAudioContext
   private readonly bank: Bank
@@ -67,16 +59,19 @@ export class Instrument {
     const wet = context.createGain()
     wet.gain.value = 0.22
     const mix = context.createGain()
-    mix.gain.value = 1.5 / 4
+    mix.gain.value = 0.5
     treble.connect(mix)
     treble.connect(reverb).connect(wet).connect(mix)
-    const limiter = context.createWaveShaper()
-    limiter.curve = curve
-    limiter.oversample = '2x'
     this.output = context.createGain()
     this.output.gain.value = volume
+    const limiter = context.createDynamicsCompressor()
+    limiter.threshold.value = -6
+    limiter.knee.value = 6
+    limiter.ratio.value = 12
+    limiter.attack.value = 0.003
+    limiter.release.value = 0.12
     this.gate = context.createGain()
-    mix.connect(limiter).connect(this.output).connect(this.gate).connect(context.destination)
+    mix.connect(this.output).connect(limiter).connect(this.gate).connect(context.destination)
   }
 
   setVolume(level: number) {

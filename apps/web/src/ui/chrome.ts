@@ -291,6 +291,7 @@ export function createChrome(onResize: () => void, onCloseManualPanels?: () => v
       const current = button('avatarCurrent')
       current.hidden = !has
       current.textContent = name ?? ''
+      current.title = name ?? ''
       current.setAttribute('aria-pressed', String(has))
       button('avatarRemove').hidden = !has
       el('avatarSettings').hidden = !has

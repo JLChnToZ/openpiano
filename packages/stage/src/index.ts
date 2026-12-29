@@ -5,6 +5,7 @@ export {
   adjustRestWristAndElbow,
   computeContactOffset,
   computeVrmFitScale,
+  resolveVrmAvatarName,
   shouldHideHeadForCamera,
   solveTwoBoneIK,
   unmirrorPoint,

@@ -189,6 +189,23 @@ export function scaleSpringBonePhysics(manager: SpringBonePhysicsTarget, scale: 
 }
 
 /**
+ * Resolve the avatar display name from VRM metadata (`name` for VRM 1.0, `title` for VRM 0.x),
+ * falling back to the provided name (e.g. filename) when metadata is empty or missing.
+ */
+export function resolveVrmAvatarName(
+  meta: { metaVersion?: string; name?: string; title?: string } | null | undefined,
+  fallbackName?: string,
+): string {
+  const metaName =
+    meta?.metaVersion === '1'
+      ? meta.name?.trim()
+      : meta?.metaVersion === '0'
+        ? meta.title?.trim()
+        : meta?.name?.trim() || meta?.title?.trim()
+  return metaName || fallbackName?.trim() || 'VRM Avatar'
+}
+
+/**
  * Un-mirror a stage position from `player.left` (stored in right-hand space with
  * `side = -1`) into true world space.
  */
@@ -823,8 +840,10 @@ export async function loadVrmAvatar(
     bone.updateMatrixWorld(true)
   }
 
-  const name =
-    displayName || (source instanceof File ? source.name : 'VRM Avatar')
+  const name = resolveVrmAvatarName(
+    vrm.meta,
+    displayName || (source instanceof File ? source.name : undefined),
+  )
   let needsSpringReset = true
   let prevBodyMode: AvatarBodyMode | undefined
   let prevHideHead: boolean | undefined
