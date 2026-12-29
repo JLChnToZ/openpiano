@@ -12,6 +12,8 @@ export interface RenderOptions {
   volume?: number
   sampleRate?: number
   signal?: AbortSignal
+  /** Reports progress (0 to 1) for the `'samples'` and `'audio'` stages. */
+  onProgress?: (fraction: number, stage: 'samples' | 'audio') => void
 }
 
 interface Performance {
@@ -266,10 +268,11 @@ export class Piano {
     const frames = Math.round(((to - from) / speed) * rate)
     if (frames < 1) throw new Error('The audio export range is empty.')
     options.signal?.throwIfAborted()
-    await bank.prepare(options.signal)
+    await bank.prepare(options.signal, (f) => options.onProgress?.(f, 'samples'))
     if (this.performance !== piece) throw new Error('The score changed during export.')
-    const chunk = rate * 120
+    const chunk = rate * 30
     let result: AudioBuffer | undefined
+    options.onProgress?.(0, 'audio')
     for (let i = 0; i < frames; i += chunk) {
       options.signal?.throwIfAborted()
       const length = Math.min(chunk, frames - i)
@@ -289,6 +292,7 @@ export class Piano {
       if (to === duration && i + length === frames) instrument.fadeOut((length + before) / rate)
       const audio = await context.startRendering()
       options.signal?.throwIfAborted()
+      options.onProgress?.((i + length) / frames, 'audio')
       if (length === frames && before === 0) return audio
       result ??= new AudioBuffer({ sampleRate: rate, numberOfChannels: 2, length: frames })
       for (let channel = 0; channel < 2; channel++) {

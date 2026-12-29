@@ -64,7 +64,15 @@ export async function makeMovie(job: RenderJob) {
     bitrate: videoRate,
     keyFrameInterval: 2,
   })
-  const soundtrack = new AudioBufferSource({ codec: mp4 ? 'aac' : 'opus', bitrate: audioRate })
+  const soundtrack = new AudioBufferSource({
+    codec: mp4 ? 'aac' : 'opus',
+    bitrate: audioRate,
+    onEncodedSample: (sample) => {
+      if (signal.aborted || duration <= 0) return
+      const done = Math.min(1, Math.max(0, (sample.timestamp + sample.duration) / duration))
+      progress(0.4 + 0.1 * done, 'Encoding audio')
+    },
+  })
   output.addVideoTrack(source, { frameRate: fps })
   output.addAudioTrack(soundtrack)
   const comment = piece
@@ -73,11 +81,23 @@ export async function makeMovie(job: RenderJob) {
   output.setMetadataTags({ title: job.title, comment })
   await output.start()
   try {
-    progress(0, 'Rendering audio')
-    const samples = await piano.render({ from, to, speed, sampleRate: 48000, signal })
+    progress(0, 'Loading samples')
+    const samples = await piano.render({
+      from,
+      to,
+      speed,
+      sampleRate: 48000,
+      signal,
+      onProgress: (fraction, stage) => {
+        if (stage === 'samples') progress(0.15 * fraction, 'Loading samples')
+        else progress(0.15 + 0.25 * fraction, 'Rendering audio')
+      },
+    })
     signal.throwIfAborted()
+    progress(0.4, 'Encoding audio')
     await soundtrack.add(samples)
     soundtrack.close()
+    progress(0.5, 'Rendering video')
     const count = Math.ceil(duration * fps)
     for (let i = 0; i < count; i++) {
       signal.throwIfAborted()
@@ -86,7 +106,7 @@ export async function makeMovie(job: RenderJob) {
       // round down to zero when the container uses one tick per frame.
       await source.add(i / fps, 1 / fps)
       if (i % 4 === 0) {
-        progress((i + 1) / count, 'Rendering video')
+        progress(0.5 + 0.5 * ((i + 1) / count), 'Rendering video')
         await new Promise<void>((r) => setTimeout(r, 0))
       }
     }

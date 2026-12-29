@@ -124,8 +124,8 @@ export class Bank {
   }
 
   /** Wait until every sample used anywhere in the score is decoded. */
-  async prepare(signal?: AbortSignal) {
-    await this.ensure(this.names, false, signal)
+  async prepare(signal?: AbortSignal, onProgress?: (fraction: number) => void) {
+    await this.ensure(this.names, false, signal, onProgress)
   }
 
   /** Prioritize and await only the samples needed around `[fromSeconds - lookbackSeconds, fromSeconds + lookaheadSeconds]`. */
@@ -182,14 +182,30 @@ export class Bank {
     return result
   }
 
-  private async ensure(keys: Iterable<string>, urgent: boolean, signal?: AbortSignal) {
+  private async ensure(
+    keys: Iterable<string>,
+    urgent: boolean,
+    signal?: AbortSignal,
+    onProgress?: (fraction: number) => void,
+  ) {
     signal?.throwIfAborted()
     const missing: string[] = []
     for (const key of keys) {
       if (!this.samples.has(key)) missing.push(key)
     }
-    if (!missing.length || this.requests.signal.aborted) return
-    const waits = missing.map((key) => this.enqueue(key, urgent))
+    if (!missing.length || this.requests.signal.aborted) {
+      if (!missing.length) onProgress?.(1)
+      return
+    }
+    let done = 0
+    const total = missing.length
+    onProgress?.(0)
+    const waits = missing.map((key) =>
+      this.enqueue(key, urgent).then(() => {
+        done++
+        if (!signal?.aborted) onProgress?.(done / total)
+      }),
+    )
     this.pump()
     await raceWithSignal(Promise.all(waits), signal)
   }
