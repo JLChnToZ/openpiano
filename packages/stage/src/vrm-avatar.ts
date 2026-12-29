@@ -147,6 +147,47 @@ export function adjustRestWristAndElbow(
   elbow.z += (elbowTargetZ - elbow.z) * w
 }
 
+export interface SpringBonePhysicsTarget {
+  joints: Iterable<{
+    settings: { stiffness: number; gravityPower: number; hitRadius: number }
+    colliderGroups?: Iterable<{ colliders: Iterable<{ shape: object }> }>
+  }>
+  colliders?: Iterable<{ shape: object }>
+}
+
+/**
+ * Scale spring bone force and collision parameters by `scale` to match a uniformly scaled
+ * VRM scene (e.g. ~1000 mm/m), while leaving dimensionless `dragForce` and angle limits intact.
+ */
+export function scaleSpringBonePhysics(manager: SpringBonePhysicsTarget, scale: number): void {
+  const scaledShapes = new Set<object>()
+  const scaleShape = (shape: object) => {
+    if (scaledShapes.has(shape)) return
+    scaledShapes.add(shape)
+    if ('radius' in shape && typeof shape.radius === 'number') {
+      shape.radius *= scale
+    }
+  }
+
+  for (const joint of manager.joints) {
+    joint.settings.stiffness *= scale
+    joint.settings.gravityPower *= scale
+    joint.settings.hitRadius *= scale
+    if (joint.colliderGroups) {
+      for (const group of joint.colliderGroups) {
+        for (const collider of group.colliders) {
+          scaleShape(collider.shape)
+        }
+      }
+    }
+  }
+  if (manager.colliders) {
+    for (const collider of manager.colliders) {
+      scaleShape(collider.shape)
+    }
+  }
+}
+
 /**
  * Un-mirror a stage position from `player.left` (stored in right-hand space with
  * `side = -1`) into true world space.
@@ -568,10 +609,13 @@ export async function loadVrmAvatar(
   root.position.copy(baseRootPos)
   root.updateMatrixWorld(true)
 
-  // Re-initialize spring bones in the scaled, facing-piano, seated pose instead of
-  // keeping stale T-pose tail positions from the unscaled origin (0, 0, 0).
-  vrm.springBoneManager?.setInitState()
-  vrm.springBoneManager?.reset()
+  // Compensate spring bone forces and collision radii for fitScale (~1000x mm/m), since
+  // @pixiv/three-vrm applies stiffness, gravityPower, hitRadius, and collider radius unscaled.
+  if (vrm.springBoneManager) {
+    scaleSpringBonePhysics(vrm.springBoneManager, fitScale)
+    vrm.springBoneManager.setInitState()
+    vrm.springBoneManager.reset()
+  }
 
   const upperArmLen = upperArmLenM * fitScale
   const forearmLen = forearmLenM * fitScale
