@@ -777,8 +777,6 @@ export async function loadVrmAvatar(
     unmirrorPoint(wTarget, hand.origin, side)
     unmirrorPoint(poleHint, hand.elbow, side)
     adjustRestWristAndElbow(wTarget, poleHint, side, lapY)
-    wTarget.y += offset.y
-    wTarget.z += offset.z
 
     // Pass 1: solve arm & fingers to the performer wrist pose.
     solveArmAndFingers(side, hand, wTarget, poleHint)
@@ -792,8 +790,17 @@ export async function loadVrmAvatar(
       const alpha = 1 - Math.exp(-Math.min(0.05, dt) * 18)
       prevErr.lerp(contactErr, alpha)
     }
-    if (prevErr.lengthSq() > 0.25) {
+    const hasContact = prevErr.lengthSq() > 0.25
+    if (hasContact) {
       wTarget.add(prevErr)
+    }
+    // Apply manual finger offset after contact snapping so it is never canceled out.
+    const hasOffset = offset.y !== 0 || offset.z !== 0
+    if (hasOffset) {
+      wTarget.y += offset.y
+      wTarget.z += offset.z
+    }
+    if (hasContact || hasOffset) {
       solveArmAndFingers(side, hand, wTarget, poleHint)
     }
   }
