@@ -17,6 +17,11 @@ export const AUTO_HIDE_HEAD_DIST_MM = 420
 const MIN_SCALE = 500
 const MAX_SCALE = 1800
 
+/** Target world-X pitch angles (radians) for the seated leg pose. */
+const SEATED_UPPER_LEG_PITCH = 1.45
+const SEATED_LOWER_LEG_PITCH = -1.5
+const SEATED_FOOT_PITCH = 0.05
+
 const V = (x = 0, y = 0, z = 0) => new Vector3(x, y, z)
 const Q = () => new Quaternion()
 
@@ -111,14 +116,33 @@ export function computeContactOffset(
   return out
 }
 
+/** Maximum wrist shift (mm) allowed when snapping VRM fingertips onto target key contacts. */
+const MAX_CONTACT_OFFSET_MM = 65
+
 function smooth01(x: number): number {
   const t = Math.max(0, Math.min(1, x))
   return t * t * (3 - 2 * t)
 }
 
 /**
- * Smoothly nudge withdrawn/resting wrists down onto/beside the thighs and keep elbows
- * relaxed beside the ribs instead of hovering near the keys or shooting behind the back.
+ * Smooth per-finger contact weights (`0..1`) without lagging a stale 3D wrist offset vector
+ * across chord changes or fast hand jumps.
+ */
+export function smoothContactWeights(
+  prev: number[],
+  raw: readonly number[],
+  dt: number,
+  snap: boolean,
+): void {
+  const alpha = snap || dt <= 0 ? 1 : 1 - Math.exp(-Math.min(0.05, dt) * 22)
+  for (let i = 0; i < prev.length && i < raw.length; i++) {
+    prev[i] = alpha >= 1 ? raw[i] : prev[i] + (raw[i] - prev[i]) * alpha
+  }
+}
+
+/**
+ * Smoothly nudge withdrawn/resting wrists outward beside the thighs and keep elbows
+ * relaxed outside the ribs instead of hovering above the thighs or shooting behind the back.
  * Normal playing poses are left untouched.
  */
 export function adjustRestWristAndElbow(
@@ -132,14 +156,14 @@ export function adjustRestWristAndElbow(
   const w = Math.max(pullBack, drop)
   if (w <= 0) return
 
-  const targetX = side * 165
-  const targetY = Math.min(wrist.y, lapY)
-  const targetZ = Math.min(wrist.z, 255)
+  const targetX = side * 235
+  const targetY = Math.min(wrist.y, lapY - 25)
+  const targetZ = Math.min(wrist.z, 265)
   wrist.x += (targetX - wrist.x) * w
   wrist.y += (targetY - wrist.y) * w
   wrist.z += (targetZ - wrist.z) * w
 
-  const elbowTargetX = side * Math.max(Math.abs(elbow.x), 240)
+  const elbowTargetX = side * Math.max(Math.abs(elbow.x), 270)
   const elbowTargetY = Math.min(elbow.y, lapY + 120)
   const elbowTargetZ = Math.min(elbow.z, 380)
   elbow.x += (elbowTargetX - elbow.x) * w
@@ -185,6 +209,83 @@ export function scaleSpringBonePhysics(manager: SpringBonePhysicsTarget, scale: 
     for (const collider of manager.colliders) {
       scaleShape(collider.shape)
     }
+  }
+}
+
+export interface SeatingSimulationOptions {
+  applyPose(progress: number): void
+  updateWorld(): void
+  springBoneManager: {
+    reset(): void
+    update(dt: number): void
+  }
+  steps?: number
+  stepDt?: number
+  settleSteps?: number
+}
+
+/**
+ * Reset spring bones in the standing pose (`progress = 0`), then incrementally bend the
+ * legs into the seated pose (`progress -> 1`) and run settling steps so cloth/skirt spring
+ * bones collide with and drape over the thighs instead of spawning inside them.
+ */
+export function simulateSeatingTransition({
+  applyPose,
+  updateWorld,
+  springBoneManager,
+  steps = 24,
+  stepDt = 1 / 60,
+  settleSteps = 12,
+}: SeatingSimulationOptions): void {
+  applyPose(0)
+  updateWorld()
+  springBoneManager.reset()
+
+  const totalSteps = Math.max(1, Math.floor(steps))
+  for (let i = 1; i <= totalSteps; i++) {
+    applyPose(smooth01(i / totalSteps))
+    updateWorld()
+    springBoneManager.update(stepDt)
+  }
+
+  applyPose(1)
+  updateWorld()
+  const totalSettle = Math.max(0, Math.floor(settleSteps))
+  for (let i = 0; i < totalSettle; i++) {
+    springBoneManager.update(stepDt)
+  }
+}
+
+export interface TorsoPoseAngles {
+  pitch: number
+  yaw: number
+  roll: number
+}
+
+export interface SeatedTorsoAngles {
+  spine: TorsoPoseAngles
+  chest: TorsoPoseAngles
+  neck: TorsoPoseAngles
+  head: TorsoPoseAngles
+}
+
+/**
+ * Compute seated upper-body rotation deltas (radians) so the pianist stays anchored at the
+ * center of the bench while leaning the spine/chest laterally toward far registers, adding a
+ * subtle forward reach and shoulder turn, and counter-rolling the neck/head to stay balanced.
+ */
+export function computeSeatedTorsoAngles(
+  leanMm: number,
+  bow: number,
+  lookYaw: number,
+): SeatedTorsoAngles {
+  const leanTilt = Math.max(-0.32, Math.min(0.32, leanMm * 0.0018))
+  const reachPitch = Math.abs(leanTilt) * 0.14
+  return {
+    spine: { pitch: bow * 1.1 + 0.08, yaw: 0, roll: -leanTilt * 0.6 },
+    chest: { pitch: bow * 1.2 + 0.05 + reachPitch, yaw: -leanTilt * 0.2, roll: -leanTilt * 0.35 },
+    neck: { pitch: 0.08, yaw: lookYaw * 0.4, roll: leanTilt * 0.35 },
+    head: { pitch: 0.14 + bow * 0.4, yaw: lookYaw * 0.6, roll: leanTilt * 0.4 },
   }
 }
 
@@ -266,6 +367,146 @@ const _ikToTarget = V()
 const _ikDir = V()
 const _ikPole = V()
 const _ikFallback = V(0, -1, 1)
+const _tcAB = V()
+const _tcAP = V()
+const _tcClosest = V()
+const _tcDiff = V()
+const _tcNormal = V()
+const _tcPole = V()
+const _tcSample = V()
+const _tcBestClosest = V()
+const _tcBestDiff = V()
+const _tcBestElbow = V()
+const _tcOutward = V()
+const _tcUpperDir = V()
+
+const UPPER_ARM_SAMPLES = [
+  { t: 0.35, radiusScale: 0.9 },
+  { t: 0.65, radiusScale: 1 },
+  { t: 1, radiusScale: 1 },
+] as const
+const FOREARM_SAMPLES = [
+  { t: 0.3, radiusScale: 1 },
+  { t: 0.6, radiusScale: 1 },
+] as const
+
+function closestPointOnSegment(a: Vector3, b: Vector3, p: Vector3, out: Vector3): Vector3 {
+  _tcAB.subVectors(b, a)
+  const lenSq = _tcAB.lengthSq()
+  if (lenSq < 1e-8) return out.copy(a)
+  const t = Math.max(0, Math.min(1, _tcAP.subVectors(p, a).dot(_tcAB) / lenSq))
+  return out.copy(a).addScaledVector(_tcAB, t)
+}
+
+/**
+ * Solve two-bone arm IK while keeping both the upper arm and forearm outside a torso capsule
+ * (`torsoA -> torsoB`, `torsoRadius`). Samples multiple points along both segments, penalizes
+ * upper-arm directions that angle inward toward the leaned torso axis, deflects the pole hint
+ * around the leaned torso's outer/front side, and keeps the least-penetrating valid IK solution.
+ */
+export function solveArmIKWithTorsoClearance(
+  shoulder: Vector3,
+  target: Vector3,
+  poleHint: Vector3,
+  len1: number,
+  len2: number,
+  torsoA: Vector3,
+  torsoB: Vector3,
+  torsoRadius: number,
+  side: -1 | 1,
+  outElbow: Vector3,
+): Vector3 {
+  solveTwoBoneIK(shoulder, target, poleHint, len1, len2, outElbow)
+  if (torsoRadius <= 0) return outElbow
+
+  // Outward lateral direction of the leaned torso at this arm's shoulder.
+  closestPointOnSegment(torsoA, torsoB, shoulder, _tcClosest)
+  _tcOutward.subVectors(shoulder, _tcClosest)
+  if (_tcOutward.lengthSq() > 1e-6) _tcOutward.normalize()
+  else _tcOutward.set(side, 0, 0)
+
+  _tcPole.copy(poleHint)
+  let bestPen = Infinity
+  _tcBestElbow.copy(outElbow)
+
+  for (let i = 0; i < 6; i++) {
+    let maxPen = -Infinity
+    let bestDist = 0
+
+    for (let s = 0; s < UPPER_ARM_SAMPLES.length; s++) {
+      const { t, radiusScale } = UPPER_ARM_SAMPLES[s]
+      _tcSample.lerpVectors(shoulder, outElbow, t)
+      closestPointOnSegment(torsoA, torsoB, _tcSample, _tcClosest)
+      _tcDiff.subVectors(_tcSample, _tcClosest)
+      const dist = _tcDiff.length()
+      const pen = torsoRadius * radiusScale - dist
+      if (pen > maxPen) {
+        maxPen = pen
+        bestDist = dist
+        _tcBestClosest.copy(_tcClosest)
+        _tcBestDiff.copy(_tcDiff)
+      }
+    }
+
+    for (let s = 0; s < FOREARM_SAMPLES.length; s++) {
+      const { t, radiusScale } = FOREARM_SAMPLES[s]
+      _tcSample.lerpVectors(outElbow, target, t)
+      closestPointOnSegment(torsoA, torsoB, _tcSample, _tcClosest)
+      _tcDiff.subVectors(_tcSample, _tcClosest)
+      const dist = _tcDiff.length()
+      const pen = torsoRadius * radiusScale - dist
+      if (pen > maxPen) {
+        maxPen = pen
+        bestDist = dist
+        _tcBestClosest.copy(_tcClosest)
+        _tcBestDiff.copy(_tcDiff)
+      }
+    }
+
+    // Penalize upper arms that angle directly inward toward the leaned torso axis
+    // so thick sleeves/shoulders deflect outward before visibly piercing the ribs.
+    _tcUpperDir.subVectors(outElbow, shoulder)
+    if (_tcUpperDir.lengthSq() > 1e-6) {
+      _tcUpperDir.normalize()
+      const inwardDot = -_tcUpperDir.dot(_tcOutward)
+      if (inwardDot > 0.12) {
+        const inwardPen = (inwardDot - 0.12) * torsoRadius * 0.5
+        if (inwardPen > maxPen) {
+          maxPen = inwardPen
+          bestDist = Math.max(0, torsoRadius - inwardPen)
+          _tcSample.lerpVectors(shoulder, outElbow, 0.5)
+          closestPointOnSegment(torsoA, torsoB, _tcSample, _tcBestClosest)
+          _tcBestDiff.copy(_tcOutward).multiplyScalar(Math.max(1e-3, bestDist))
+        }
+      }
+    }
+
+    if (maxPen < bestPen) {
+      bestPen = maxPen
+      _tcBestElbow.copy(outElbow)
+    }
+    if (maxPen <= 0) break
+
+    if (bestDist > 1e-3) {
+      _tcNormal.copy(_tcBestDiff).divideScalar(bestDist)
+    } else {
+      _tcNormal.copy(_tcOutward)
+      _tcNormal.z -= 0.35
+      _tcNormal.normalize()
+    }
+    // Bias push-out toward the leaned torso's outer/front side so elbows avoid snapping behind the back.
+    _tcNormal.addScaledVector(_tcOutward, 0.55)
+    _tcNormal.z -= 0.25
+    if (_tcNormal.lengthSq() < 1e-6) _tcNormal.copy(_tcOutward)
+    _tcNormal.normalize()
+
+    const pushDist = torsoRadius + maxPen * 0.8 + 18 + i * 16
+    _tcPole.copy(_tcBestClosest).addScaledVector(_tcNormal, pushDist)
+    solveTwoBoneIK(shoulder, target, _tcPole, len1, len2, outElbow)
+  }
+
+  return outElbow.copy(_tcBestElbow)
+}
 
 type FingerChain = readonly [VRMHumanBoneName, VRMHumanBoneName, VRMHumanBoneName]
 
@@ -310,6 +551,8 @@ export interface VrmAvatar {
     bodyMode: AvatarBodyMode,
     offset: AvatarOffset,
   ): boolean
+  /** Copy the rendered VRM world-space palm, fingertip, and knuckle positions into stage shadow uniforms. */
+  syncShadowTargets(palms: Vector3[], pads: Vector3[], knuckles: Vector3[]): void
   dispose(): void
 }
 
@@ -548,6 +791,7 @@ export async function loadVrmAvatar(
     // Some custom VRM exports omit firstPerson annotations; head bone scaling handles fallback.
   }
 
+  const hips = getBone(vrm, 'hips')
   const spine = getBone(vrm, 'spine')
   const chest = getBone(vrm, 'chest')
   const neck = getBone(vrm, 'neck')
@@ -605,13 +849,14 @@ export async function loadVrmAvatar(
     applyWorldDeltaRotation(bone, restQ, deltaQ, tmpP, tmpR, tmpT)
     bone.updateMatrixWorld(true)
   }
-  root.updateMatrixWorld(true)
-  applyLegPitch(leftUpperLeg, 'leftUpperLeg', 1.45)
-  applyLegPitch(rightUpperLeg, 'rightUpperLeg', 1.45)
-  applyLegPitch(leftLowerLeg, 'leftLowerLeg', -1.5)
-  applyLegPitch(rightLowerLeg, 'rightLowerLeg', -1.5)
-  applyLegPitch(leftFoot, 'leftFoot', 0.05)
-  applyLegPitch(rightFoot, 'rightFoot', 0.05)
+  const applySeatedLegPose = (progress: number) => {
+    applyLegPitch(leftUpperLeg, 'leftUpperLeg', SEATED_UPPER_LEG_PITCH * progress)
+    applyLegPitch(rightUpperLeg, 'rightUpperLeg', SEATED_UPPER_LEG_PITCH * progress)
+    applyLegPitch(leftLowerLeg, 'leftLowerLeg', SEATED_LOWER_LEG_PITCH * progress)
+    applyLegPitch(rightLowerLeg, 'rightLowerLeg', SEATED_LOWER_LEG_PITCH * progress)
+    applyLegPitch(leftFoot, 'leftFoot', SEATED_FOOT_PITCH * progress)
+    applyLegPitch(rightFoot, 'rightFoot', SEATED_FOOT_PITCH * progress)
+  }
 
   // Align the avatar's real stage-space shoulder midpoint to OpenPiano's shoulder rig (mm).
   root.updateMatrixWorld(true)
@@ -628,20 +873,27 @@ export async function loadVrmAvatar(
 
   // Compensate spring bone forces and collision radii for fitScale (~1000x mm/m), since
   // @pixiv/three-vrm applies stiffness, gravityPower, hitRadius, and collider radius unscaled.
+  // Capture init state in the standing pose (progress = 0) so cloth starts outside the legs.
   if (vrm.springBoneManager) {
     scaleSpringBonePhysics(vrm.springBoneManager, fitScale)
     vrm.springBoneManager.setInitState()
     vrm.springBoneManager.reset()
   }
+  applySeatedLegPose(1)
+  root.updateMatrixWorld(true)
 
   const upperArmLen = upperArmLenM * fitScale
   const forearmLen = forearmLenM * fitScale
+  const torsoRadius = Math.max(85, Math.min(165, shoulderWidthM * fitScale * 0.42))
 
   // Pre-allocate scratch objects to avoid per-frame allocations.
   const sPos = V()
   const wTarget = V()
   const poleHint = V()
   const elbowSolved = V()
+  const torsoA = V()
+  const torsoB = V()
+  const otherSPos = V()
   const segDir = V()
   const handQuatStage = Q()
   const targetFingers = V()
@@ -660,7 +912,13 @@ export async function loadVrmAvatar(
   const jB = V()
   const headPos = V()
   const contactErr = V()
-  const smoothedContact: Record<-1 | 1, Vector3> = { [-1]: V(), 1: V() }
+  const smoothedWeights: Record<-1 | 1, number[]> = {
+    [-1]: [0, 0, 0, 0, 0],
+    1: [0, 0, 0, 0, 0],
+  }
+  const shadowPalms: [Vector3, Vector3] = [V(), V()]
+  const shadowPads: Vector3[] = Array.from({ length: 10 }, () => V())
+  const shadowKnuckles: Vector3[] = Array.from({ length: 10 }, () => V())
   const targetTips = Array.from({ length: 5 }, () => V())
   const actualTips = Array.from({ length: 5 }, () => V())
   const contactWeights: number[] = [0, 0, 0, 0, 0]
@@ -713,7 +971,22 @@ export async function loadVrmAvatar(
     const fallback = side === -1 ? leftFallbackVec : rightFallbackVec
 
     upper.getWorldPosition(sPos)
-    solveTwoBoneIK(sPos, wristTarget, elbowHint, upperArmLen, forearmLen, elbowSolved)
+    ;(side === -1 ? rUpper : lUpper).getWorldPosition(otherSPos)
+    torsoB.addVectors(sPos, otherSPos).multiplyScalar(0.5)
+    if (hips) hips.getWorldPosition(torsoA)
+    else torsoA.copy(torsoB).setY(torsoB.y - 420)
+    solveArmIKWithTorsoClearance(
+      sPos,
+      wristTarget,
+      elbowHint,
+      upperArmLen,
+      forearmLen,
+      torsoA,
+      torsoB,
+      torsoRadius,
+      side,
+      elbowSolved,
+    )
 
     // Precompute hand orientation frame so the forearm's twist matches the back of the hand.
     unmirrorQuaternion(handQuatStage, hand.rot, side)
@@ -752,6 +1025,7 @@ export async function loadVrmAvatar(
     wrist.updateMatrixWorld(true)
 
     // Retarget 5 fingers (3 phalanges each) using each raw bone's measured T-pose rest frame.
+    const handIdx = side === -1 ? 0 : 1
     const chains = FINGER_CHAINS[side]
     for (let f = 0; f < 5; f++) {
       const chain = chains[f]
@@ -772,14 +1046,29 @@ export async function loadVrmAvatar(
 
         alignBoneToWorldDir(bone, boneName, segDir, fallback, boneWorldQ)
 
+        if (j === 1) {
+          bone.getWorldPosition(shadowKnuckles[handIdx * 5 + f])
+        }
+
         // Estimate actual world fingertip position from the distal bone's real world position & axis.
         if (j === 2) {
           bone.getWorldPosition(actualTips[f])
           restDir.copy(restLocalDirs.get(boneName) ?? fallback)
           const tipLenMm = (distalTipLensM.get(boneName) ?? 0.02) * fitScale
           actualTips[f].addScaledVector(currentDir.copy(restDir).applyQuaternion(boneWorldQ).normalize(), tipLenMm)
+          shadowPads[handIdx * 5 + f].copy(actualTips[f])
         }
       }
+    }
+
+    // Track the rendered palm center so contact shadows follow the actual VRM hand.
+    const midProx = getBone(vrm!, side === -1 ? 'leftMiddleProximal' : 'rightMiddleProximal')
+    wrist.getWorldPosition(jA)
+    if (midProx) {
+      midProx.getWorldPosition(jB)
+      shadowPalms[handIdx].addVectors(jA, jB).multiplyScalar(0.5)
+    } else {
+      shadowPalms[handIdx].copy(jA).addScaledVector(targetFingers, 68)
     }
   }
 
@@ -798,18 +1087,18 @@ export async function loadVrmAvatar(
     // Pass 1: solve arm & fingers to the performer wrist pose.
     solveArmAndFingers(side, hand, wTarget, poleHint)
 
-    // Pass 2: smoothly blend wrist contact compensation as fingers approach/leave keys.
-    computeContactOffset(targetTips, actualTips, contactWeights, contactErr, 90)
-    const prevErr = smoothedContact[side]
-    if (snapContact || dt <= 0) {
-      prevErr.copy(contactErr)
-    } else {
-      const alpha = 1 - Math.exp(-Math.min(0.05, dt) * 18)
-      prevErr.lerp(contactErr, alpha)
-    }
-    const hasContact = prevErr.lengthSq() > 0.25
+    // Pass 2: smooth per-finger weights (not a lagged 3D offset) so chord jumps never overshoot.
+    smoothContactWeights(smoothedWeights[side], contactWeights, dt, snapContact)
+    computeContactOffset(
+      targetTips,
+      actualTips,
+      smoothedWeights[side],
+      contactErr,
+      MAX_CONTACT_OFFSET_MM,
+    )
+    const hasContact = contactErr.lengthSq() > 0.25
     if (hasContact) {
-      wTarget.add(prevErr)
+      wTarget.add(contactErr)
     }
     // Apply manual finger offset after contact snapping so it is never canceled out.
     const hasOffset = offset.y !== 0 || offset.z !== 0
@@ -861,18 +1150,14 @@ export async function loadVrmAvatar(
       bodyMode: AvatarBodyMode,
       offset: AvatarOffset,
     ) {
-      // Subtle pianist sway and bow matching figure.ts.
+      // Keep the pianist seated firmly at the center of the bench; express reach and sway
+      // through upper-body lean instead of sliding the hips/feet sideways.
       const bow = 0.013 * Math.sin(t * 1.58) + 0.008 * Math.cos(t * 2.34)
-      const backZ = -3.5 * Math.cos(t * 1.97) + 190 * bow
-      root.position.set(
-        baseRootPos.x + player.lean * 0.83,
-        baseRootPos.y,
-        baseRootPos.z + backZ,
-      )
+      root.position.copy(baseRootPos)
 
-      const leanTilt = Math.max(-0.18, Math.min(0.18, player.lean * 0.0005))
       avgHandX.value = (-player.left.origin.x + player.right.origin.x) * 0.5
       const lookYaw = Math.max(-0.35, Math.min(0.35, -avgHandX.value * 0.0006))
+      const torso = computeSeatedTorsoAngles(player.lean, bow, lookYaw)
 
       // Restore head/leg scale before measuring head world position for camera-distance check.
       if (head) head.scale.setScalar(1)
@@ -883,10 +1168,10 @@ export async function loadVrmAvatar(
 
       root.updateMatrixWorld(true)
 
-      poseTorsoBone(spine, 'spine', bow * 1.1 + 0.08, 0, -leanTilt * 0.5)
-      poseTorsoBone(chest, 'chest', bow * 1.2 + 0.05, 0, -leanTilt * 0.35)
-      poseTorsoBone(neck, 'neck', 0.08, lookYaw * 0.4, 0)
-      poseTorsoBone(head, 'head', 0.14 + bow * 0.4, lookYaw * 0.6, -leanTilt * 0.2)
+      poseTorsoBone(spine, 'spine', torso.spine.pitch, torso.spine.yaw, torso.spine.roll)
+      poseTorsoBone(chest, 'chest', torso.chest.pitch, torso.chest.yaw, torso.chest.roll)
+      poseTorsoBone(neck, 'neck', torso.neck.pitch, torso.neck.yaw, torso.neck.roll)
+      poseTorsoBone(head, 'head', torso.head.pitch, torso.head.yaw, torso.head.roll)
 
       let headDist = Infinity
       if (head) {
@@ -922,8 +1207,17 @@ export async function loadVrmAvatar(
       const visibilityChanged =
         prevBodyMode !== bodyMode || prevHideHead !== hideHead
       if (needsSpringReset || visibilityChanged || jumped) {
-        root.updateMatrixWorld(true)
-        vrm.springBoneManager?.reset()
+        if (vrm.springBoneManager && bodyMode !== 'arms') {
+          simulateSeatingTransition({
+            applyPose: applySeatedLegPose,
+            updateWorld: () => root.updateMatrixWorld(true),
+            springBoneManager: vrm.springBoneManager,
+          })
+        } else {
+          applySeatedLegPose(1)
+          root.updateMatrixWorld(true)
+          vrm.springBoneManager?.reset()
+        }
         needsSpringReset = false
         prevBodyMode = bodyMode
         prevHideHead = hideHead
@@ -931,6 +1225,13 @@ export async function loadVrmAvatar(
         vrm.springBoneManager?.update(Math.min(0.05, dt))
       }
       return hideHead
+    },
+    syncShadowTargets(palms: Vector3[], pads: Vector3[], knuckles: Vector3[]) {
+      for (let i = 0; i < 2; i++) palms[i].copy(shadowPalms[i])
+      for (let i = 0; i < 10; i++) {
+        pads[i].copy(shadowPads[i])
+        knuckles[i].copy(shadowKnuckles[i])
+      }
     },
     dispose() {
       VRMUtils.deepDispose(vrm.scene)

@@ -460,16 +460,20 @@ export async function createStage(
       figure.update(player, t)
     }
     lastScoreTime = t
-    for (let i = 0; i < 2; i++) {
-      const hand = i === 0 ? player.left : player.right
-      const side = i === 0 ? -1 : 1
-      const palm = u.uPalms.value[i].copy(hand.origin)
-      palmOffset.set(0, 0, -68).applyQuaternion(hand.rot)
-      palm.add(palmOffset)
-      palm.x *= side
-      for (let j = 0; j < 5; j++) {
-        u.uPads.value[i * 5 + j].copy(hand.pads[j]).x *= side
-        u.uKnuckles.value[i * 5 + j].copy(hand.handJoints[j][1]).x *= side
+    if (vrmAvatar) {
+      vrmAvatar.syncShadowTargets(u.uPalms.value, u.uPads.value, u.uKnuckles.value)
+    } else {
+      for (let i = 0; i < 2; i++) {
+        const hand = i === 0 ? player.left : player.right
+        const side = i === 0 ? -1 : 1
+        const palm = u.uPalms.value[i].copy(hand.origin)
+        palmOffset.set(0, 0, -68).applyQuaternion(hand.rot)
+        palm.add(palmOffset)
+        palm.x *= side
+        for (let j = 0; j < 5; j++) {
+          u.uPads.value[i * 5 + j].copy(hand.pads[j]).x *= side
+          u.uKnuckles.value[i * 5 + j].copy(hand.handJoints[j][1]).x *= side
+        }
       }
     }
     // Render the performer alone to get self shadows, shadows on the keys
