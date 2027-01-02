@@ -10,6 +10,7 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Repeat,
   Search,
   SkipBack,
   SkipForward,
@@ -128,6 +129,7 @@ window.addEventListener('popstate', () => {
 button('play').onclick = () => void player.toggle()
 button('previous').onclick = () => player.step(-1)
 button('next').onclick = () => player.step(1)
+button('repeat').onclick = () => player.setRepeat(!player.repeating)
 input('seek').oninput = () => player.seek(input('seek').valueAsNumber)
 input('volume').oninput = () => player.setVolume(input('volume').valueAsNumber)
 button('mute').onclick = () => player.toggleMute()
@@ -228,6 +230,7 @@ createIcons({
     User,
     SkipBack,
     SkipForward,
+    Repeat,
     Play,
     Pause,
     PictureInPicture2,

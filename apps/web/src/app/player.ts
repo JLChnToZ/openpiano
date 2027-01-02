@@ -44,6 +44,7 @@ export class PlayerController {
   private scoreComposer = ''
   private currentView: View
   private handsVisible = true
+  private repeatEnabled = false
   private isPlaying = false
   private isRendering = false
   private isLoading = false
@@ -80,6 +81,7 @@ export class PlayerController {
 
     this.chrome.setCamera(this.currentView)
     this.chrome.setSpeed(this.piano.speed)
+    this.chrome.setRepeat(this.repeatEnabled)
     this.chrome.setVolume(this.piano.volume)
     this.chrome.setHands(this.handsVisible)
 
@@ -172,6 +174,9 @@ export class PlayerController {
   get handsShown(): boolean {
     return this.handsVisible
   }
+  get repeating(): boolean {
+    return this.repeatEnabled
+  }
   get avatarName(): string | undefined {
     return this.stageInstance?.avatarName
   }
@@ -208,6 +213,12 @@ export class PlayerController {
     this.chrome.setSpeed(speed)
     this.onSpeedChange?.(speed)
     this.updateMediaPositionState()
+  }
+
+  setRepeat(enabled: boolean) {
+    if (this.isRendering) return
+    this.repeatEnabled = enabled
+    this.chrome.setRepeat(enabled)
   }
 
   setVolume(level: number) {
@@ -659,7 +670,7 @@ export class PlayerController {
             return
           }
           this.draw(this.piano.time)
-          if (!this.piano.playing) this.stop()
+          if (!this.piano.playing) this.handlePlaybackEnd()
         }, 33)
       }
     } else {
@@ -705,7 +716,26 @@ export class PlayerController {
     // Sample the audio clock on each display refresh, including slow replay.
     this.draw(this.piano.time)
     if (this.piano.playing) this.animationFrame = requestAnimationFrame(() => this.tick())
-    else this.stop()
+    else this.handlePlaybackEnd()
+  }
+
+  private handlePlaybackEnd() {
+    if (this.repeatEnabled && this.scoreData && !this.isRendering) {
+      const seq = ++this.playbackSeq
+      this.stageInstance?.transition(800)
+      this.draw(0)
+      this.updateMediaPositionState(0)
+      void this.piano
+        .play(0)
+        .then(() => {
+          if (this.isPlaying && seq === this.playbackSeq) this.syncDrawLoop()
+        })
+        .catch(() => {
+          if (seq === this.playbackSeq) this.stop()
+        })
+      return
+    }
+    this.stop()
   }
 
   private animateTransition() {

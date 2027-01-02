@@ -24,6 +24,7 @@ export interface Chrome {
   setAudioHeld(held: boolean): void
   setCamera(view: View): void
   setSpeed(speed: number): void
+  setRepeat(enabled: boolean): void
   setVolume(level: number): void
   setHands(shown: boolean): void
   setAvatar(name?: string): void
@@ -284,6 +285,13 @@ export function createChrome(onResize: () => void, onCloseManualPanels?: () => v
       el('rateName').textContent = speed + '×'
       button('speed').title = 'Speed: ' + speed + '×'
       button('speed').setAttribute('aria-label', 'Speed: ' + speed + '×')
+    },
+    setRepeat(enabled: boolean) {
+      const btn = button('repeat')
+      const text = enabled ? 'Turn off repeat' : 'Repeat'
+      btn.title = text
+      btn.setAttribute('aria-label', text)
+      btn.setAttribute('aria-pressed', String(enabled))
     },
     setVolume(level: number) {
       input('volume').value = String(level)

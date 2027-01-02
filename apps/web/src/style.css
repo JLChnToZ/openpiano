@@ -158,6 +158,7 @@ a:focus-visible {
 }
 :root[data-focus='keyboard'] #previous:focus-visible,
 :root[data-focus='keyboard'] #next:focus-visible,
+:root[data-focus='keyboard'] #repeat:focus-visible,
 :root[data-focus='keyboard'] #hands:focus-visible,
 :root[data-focus='keyboard'] #avatar:focus-visible,
 :root[data-focus='keyboard'] #mute:focus-visible,
@@ -567,6 +568,7 @@ time {
 }
 #previous,
 #next,
+#repeat,
 #hands,
 #avatar,
 #mute,
@@ -1000,6 +1002,9 @@ dialog[open] {
   padding-bottom: 12px;
 }
 #avatar[aria-pressed='true'] {
+  color: var(--amber);
+}
+#repeat[aria-pressed='true'] {
   color: var(--amber);
 }
 #pip[aria-pressed='true'] {
@@ -2255,6 +2260,7 @@ progress::-moz-progress-bar {
 .agent .files,
 .agent #previous,
 .agent #next,
+.agent #repeat,
 .agent:not(.audio-held) .playback,
 .agent .timeline,
 .agent .speed-select,
