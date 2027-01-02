@@ -8,6 +8,7 @@ import type { AvatarBodyMode, AvatarOffset, Stage } from '@openpiano/stage'
 import type { Chrome } from '../ui/chrome'
 import type { Timeline } from '../ui/transport'
 import type { WorkerResponse } from '../workers/read.worker'
+import { PictureInPictureController } from './pip'
 
 export interface PlayerDeps {
   canvas: HTMLCanvasElement
@@ -34,6 +35,7 @@ export class PlayerController {
   private readonly onSpeedChange: ((speed: number) => void) | undefined
   private readonly mobile = detectMobileTier()
   private readonly stageReady: Promise<Stage>
+  private readonly pip: PictureInPictureController
 
   private stageInstance: Stage | undefined
   private scoreData: MidiScore | undefined
@@ -48,6 +50,7 @@ export class PlayerController {
   private autoStarting = false
   private loadToken = 0
   private animationFrame = 0
+  private bgTimer = 0
   private transitionFrame = 0
   private playbackSeq = 0
   private worker: Worker | undefined
@@ -80,6 +83,31 @@ export class PlayerController {
     this.chrome.setVolume(this.piano.volume)
     this.chrome.setHands(this.handsVisible)
 
+    this.pip = new PictureInPictureController({
+      canvas: this.canvas,
+      onChange: (active) => {
+        this.chrome.setPictureInPicture(active)
+        this.syncDrawLoop()
+      },
+      onPlay: () => {
+        if (!this.isPlaying) void this.toggle()
+      },
+      onPause: () => {
+        if (this.isPlaying) this.stop()
+      },
+      onVolumeChange: (volume, muted) => {
+        if (muted) {
+          if (this.piano.volume > 0) this.setVolume(0)
+        } else {
+          const next = volume > 0 ? volume : this.lastVolume
+          if (Math.abs(next - this.piano.volume) > 0.001) this.setVolume(next)
+        }
+      },
+      onError: (message) => this.chrome.notify(message),
+    })
+    this.pip.syncVolume(this.piano.volume)
+    this.chrome.setPictureInPictureSupported(this.pip.supported)
+
     this.stageReady = createStage(this.canvas, {
       quality: this.mobile ? 'mobile' : 'high',
       onAngleReady: () => this.draw(),
@@ -106,7 +134,16 @@ export class PlayerController {
 
     new ResizeObserver(() => this.resize()).observe(this.canvas)
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && !this.isPlaying && !this.isRendering) this.draw()
+      if (document.hidden) {
+        if (this.isPlaying && !this.isRendering && !this.pip.active) {
+          void this.pip.enter(true)
+        }
+        this.syncDrawLoop()
+      } else {
+        if (this.pip.active && this.pip.autoEntered) void this.pip.exit()
+        if (!this.isPlaying && !this.isRendering) this.draw()
+        else this.syncDrawLoop()
+      }
     })
     this.bindMediaSession()
   }
@@ -144,7 +181,17 @@ export class PlayerController {
 
   setRendering(active: boolean) {
     this.isRendering = active
-    if (!active) this.resize()
+    if (active) {
+      this.stopBackgroundTimer()
+      if (this.pip.active) void this.pip.exit()
+    } else {
+      this.resize()
+    }
+  }
+
+  async togglePictureInPicture() {
+    if (this.isRendering || !this.scoreData || !this.stageInstance) return
+    await this.pip.toggle()
   }
 
   setView(view: View) {
@@ -160,12 +207,14 @@ export class PlayerController {
     this.piano.speed = speed
     this.chrome.setSpeed(speed)
     this.onSpeedChange?.(speed)
+    this.updateMediaPositionState()
   }
 
   setVolume(level: number) {
     if (level > 0) this.lastVolume = level
     this.piano.volume = level
     this.chrome.setVolume(level)
+    this.pip.syncVolume(level)
   }
 
   toggleMute() {
@@ -279,6 +328,8 @@ export class PlayerController {
     this.fastFrames = 0
     this.piano.pause()
     cancelAnimationFrame(this.animationFrame)
+    this.animationFrame = 0
+    this.stopBackgroundTimer()
     this.setPlaying(false)
   }
 
@@ -316,6 +367,7 @@ export class PlayerController {
     }
     this.piano.seek(seconds)
     this.draw()
+    this.updateMediaPositionState(this.piano.time)
     if (smooth && !this.isPlaying) this.animateTransition()
   }
 
@@ -384,6 +436,7 @@ export class PlayerController {
       const composer = piece?.composer ?? credit
       this.scoreComposer = composer
       this.updateMediaMetadata(title, composer)
+      this.updateMediaPositionState(0)
       warnings.push(...this.scoreData.warnings)
       if (result.skipped) {
         warnings.push(
@@ -509,15 +562,18 @@ export class PlayerController {
   private setPlaying(value: boolean) {
     this.isPlaying = value
     this.chrome.setPlaying(value)
+    this.pip.syncPlayback(value)
+    if (!value) this.stopBackgroundTimer()
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState = value ? 'playing' : 'paused'
+      this.updateMediaPositionState()
     }
   }
 
   private bindMediaSession() {
     if (!('mediaSession' in navigator)) return
     const ms = navigator.mediaSession
-    const bind = (action: MediaSessionAction, fn: () => void) => {
+    const bind = (action: MediaSessionAction, fn: MediaSessionActionHandler) => {
       try {
         ms.setActionHandler(action, fn)
       } catch {
@@ -532,6 +588,38 @@ export class PlayerController {
     })
     bind('previoustrack', () => this.step(-1))
     bind('nexttrack', () => this.step(1))
+    bind('seekbackward', (details) => {
+      this.seek(this.piano.time - (details.seekOffset ?? 5), this.isPlaying)
+    })
+    bind('seekforward', (details) => {
+      this.seek(this.piano.time + (details.seekOffset ?? 5), this.isPlaying)
+    })
+    bind('seekto', (details) => {
+      if (details.seekTime != null) this.seek(details.seekTime, this.isPlaying)
+    })
+    // Browser-sanctioned Automatic Picture-in-Picture when switching tabs (Chrome/Edge).
+    bind('enterpictureinpicture' as MediaSessionAction, () => {
+      if (this.isPlaying && !this.isRendering && !this.pip.active) {
+        void this.pip.enter(true)
+      }
+    })
+  }
+
+  private updateMediaPositionState(position = this.piano.time) {
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    if (typeof ms.setPositionState !== 'function' || !this.scoreData) return
+    const duration = this.scoreData.duration
+    if (!Number.isFinite(duration) || duration <= 0) return
+    try {
+      ms.setPositionState({
+        duration,
+        playbackRate: this.piano.speed,
+        position: Math.max(0, Math.min(duration, position)),
+      })
+    } catch {
+      // Ignore invalid position state reports.
+    }
   }
 
   private updateMediaMetadata(title: string, composer: string) {
@@ -547,8 +635,46 @@ export class PlayerController {
     }
   }
 
+  private stopBackgroundTimer() {
+    if (!this.bgTimer) return
+    clearInterval(this.bgTimer)
+    this.bgTimer = 0
+  }
+
+  /** Switch between rAF (visible) and interval (~30 fps, background PiP) draw loops. */
+  private syncDrawLoop() {
+    if (!this.isPlaying || this.isRendering) {
+      cancelAnimationFrame(this.animationFrame)
+      this.animationFrame = 0
+      this.stopBackgroundTimer()
+      return
+    }
+    if (document.hidden && this.pip.active) {
+      cancelAnimationFrame(this.animationFrame)
+      this.animationFrame = 0
+      if (!this.bgTimer) {
+        this.bgTimer = window.setInterval(() => {
+          if (!this.isPlaying || this.isRendering || !this.pip.active) {
+            this.stopBackgroundTimer()
+            return
+          }
+          this.draw(this.piano.time)
+          if (!this.piano.playing) this.stop()
+        }, 33)
+      }
+    } else {
+      this.stopBackgroundTimer()
+      if (!this.animationFrame) this.animationFrame = requestAnimationFrame(() => this.tick())
+    }
+  }
+
   private tick() {
+    this.animationFrame = 0
     if (!this.isPlaying || this.isRendering) return
+    if (document.hidden && this.pip.active) {
+      this.syncDrawLoop()
+      return
+    }
     cancelAnimationFrame(this.transitionFrame)
     const now = performance.now()
     if (this.lastTickAt > 0) {

@@ -31,6 +31,8 @@ export interface Chrome {
   setAvatarOffset(offset: AvatarOffset): void
   setFullscreen(enabled: boolean): void
   setCinemaFrame(wide: boolean): void
+  setPictureInPicture(active: boolean): void
+  setPictureInPictureSupported(supported: boolean): void
   showPieceName(title: string, composer?: string): void
   showScoreDetails(info: {
     score: MidiScore
@@ -206,6 +208,19 @@ export function createChrome(onResize: () => void, onCloseManualPanels?: () => v
     onResize()
   }
 
+  function setPictureInPicture(active: boolean) {
+    player.classList.toggle('pip', active)
+    const text = active ? 'Exit picture in picture' : 'Picture in picture'
+    const btn = button('pip')
+    btn.title = text
+    btn.setAttribute('aria-label', text)
+    btn.setAttribute('aria-pressed', String(active))
+  }
+
+  function setPictureInPictureSupported(supported: boolean) {
+    button('pip').hidden = !supported
+  }
+
   return {
     motionReduced,
     get isFullscreen() {
@@ -311,6 +326,8 @@ export function createChrome(onResize: () => void, onCloseManualPanels?: () => v
     },
     setFullscreen,
     setCinemaFrame,
+    setPictureInPicture,
+    setPictureInPictureSupported,
     showPieceName,
     showScoreDetails({ score, title, composer, piece, warnings }) {
       showPieceName(title, composer)

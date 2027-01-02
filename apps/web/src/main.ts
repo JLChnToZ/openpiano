@@ -8,6 +8,7 @@ import {
   Maximize,
   Minimize,
   Pause,
+  PictureInPicture2,
   Play,
   Search,
   SkipBack,
@@ -172,6 +173,7 @@ document.addEventListener('fullscreenchange', () =>
 )
 button('frame').onclick = () => chrome.setCinemaFrame(!chrome.isCinemaFrame)
 chrome.setCinemaFrame(false)
+button('pip').onclick = () => void player.togglePictureInPicture()
 button('hands').onclick = () => player.setHandsShown(!player.handsShown)
 button('avatarDefault').onclick = () => {
   player.clearAvatar()
@@ -228,6 +230,7 @@ createIcons({
     SkipForward,
     Play,
     Pause,
+    PictureInPicture2,
     Volume2,
     VolumeX,
     Maximize,

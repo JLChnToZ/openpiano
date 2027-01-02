@@ -161,6 +161,7 @@ a:focus-visible {
 :root[data-focus='keyboard'] #hands:focus-visible,
 :root[data-focus='keyboard'] #avatar:focus-visible,
 :root[data-focus='keyboard'] #mute:focus-visible,
+:root[data-focus='keyboard'] #pip:focus-visible,
 :root[data-focus='keyboard'] #full:focus-visible,
 :root[data-focus='keyboard'] dialog .close:focus-visible {
   border-radius: 999px;
@@ -569,6 +570,7 @@ time {
 #hands,
 #avatar,
 #mute,
+#pip,
 #full {
   border-radius: 999px;
 }
@@ -999,6 +1001,18 @@ dialog[open] {
 }
 #avatar[aria-pressed='true'] {
   color: var(--amber);
+}
+#pip[aria-pressed='true'] {
+  color: var(--amber);
+}
+.pip-video {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  left: 0;
+  bottom: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 .avatar-options {
   display: flex;
